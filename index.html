@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Monitoring Kebocoran Gas IoT - Kelompok 4 TI 2024J</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    @keyframes pulse-danger {
+      0%, 100% { background-color: rgba(220, 38, 38, 0.95); }
+      50% { background-color: rgba(153, 27, 27, 0.95); }
+    }
+    .danger-flash {
+      animation: pulse-danger 1s infinite;
+    }
+  </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen font-sans">
+
+  <!-- Banner Peringatan Darurat -->
+  <div id="emergencyBanner" class="hidden danger-flash text-white px-4 py-4 shadow-lg border-b-4 border-red-300 sticky top-0 z-50">
+    <div class="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <span class="text-3xl">🚨</span>
+        <div>
+          <h2 class="font-bold text-lg tracking-wide">PERINGATAN DARURAT: KEBOCORAN GAS TERDETEKSI!</h2>
+          <p class="text-sm text-red-100">Segera periksa regulator gas, matikan sumber api, dan buka ventilasi ruangan!</p>
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <button onclick="sendControl('MUTE')" class="bg-white text-red-700 font-bold px-4 py-2 rounded-lg shadow hover:bg-red-50 transition text-sm">
+          🔇 Mute Buzzer
+        </button>
+        <button onclick="stopBrowserAlarm()" class="bg-red-950 text-white font-semibold px-4 py-2 rounded-lg border border-red-400 hover:bg-red-900 transition text-sm">
+          Matikan Sirine Web
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+    <!-- Header -->
+    <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-slate-800 p-5 rounded-2xl border border-slate-700 shadow">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="px-2.5 py-0.5 text-xs font-semibold bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-500/30">
+            IoT ESP32 + MQ-2
+          </span>
+          <span class="text-xs text-slate-400">Kelompok 4 • TI 2024J UNESA</span>
+        </div>
+        <h1 class="text-2xl font-bold mt-1 text-white">Dashboard Deteksi Kebocoran Gas</h1>
+        <p class="text-xs text-slate-400 mt-0.5">Broker: <code class="text-slate-300">broker.hivemq.com</code> • Topik: <code class="text-slate-300">ti2024j/kelompok4/#</code></p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <!-- Status Koneksi MQTT -->
+        <div id="mqttStatusBadge" class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm">
+          <span id="mqttDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="mqttText" class="text-slate-300 font-medium">Menghubungkan HiveMQ...</span>
+        </div>
+
+        <!-- Tombol Izin Notifikasi -->
+        <button id="notifBtn" onclick="requestNotifPermission()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition shadow">
+          🔔 Aktifkan Notifikasi
+        </button>
+      </div>
+    </header>
+
+    <!-- Bar Simulasi -->
+    <div class="bg-slate-800/70 border border-slate-700 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2 text-sm text-slate-300">
+        <span>🧪 <strong>Mode Simulasi Web:</strong></span>
+        <span class="text-xs text-slate-400">(Matikan saat terhubung ke ESP32 asli)</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="simToggleBtn" onclick="toggleSimulation()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold transition">
+          Mode Simulasi: MATI
+        </button>
+        <button onclick="simulateGasLeak()" class="px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white text-xs font-semibold transition">
+          🔥 Simulasikan Kebocoran Gas
+        </button>
+      </div>
+    </div>
+
+    <!-- Kartu Status Utama -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <!-- Status Sistem -->
+      <div id="statusCard" class="bg-slate-800 border-2 border-emerald-500/40 rounded-2xl p-5 flex flex-col justify-between shadow">
+        <div class="flex items-center justify-between">
+          <span class="text-sm font-medium text-slate-400">Status Ruangan</span>
+          <span id="statusIcon" class="text-2xl">🛡️</span>
+        </div>
+        <div class="my-3">
+          <div id="statusValue" class="text-3xl font-extrabold text-emerald-400 tracking-wide">AMAN</div>
+          <p id="statusDesc" class="text-xs text-slate-400 mt-1">Konsentrasi gas di bawah batas aman.</p>
+        </div>
+        <div class="text-xs text-slate-500">Update terakhir: <span id="lastUpdate">-</span></div>
+      </div>
+
+      <!-- Nilai Sensor MQ-2 -->
+      <div class="bg-slate-800 border border-slate-700 rounded-2xl p-5 flex flex-col justify-between shadow">
+        <div class="flex items-center justify-between">
+          <span class="text-sm font-medium text-slate-400">Nilai Analog MQ-2</span>
+          <span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-300">ADC 0 - 4095</span>
+        </div>
+        <div class="my-3">
+          <div class="flex items-baseline gap-2">
+            <span id="gasValue" class="text-4xl font-extrabold text-white">0</span>
+            <span class="text-sm text-slate-400">/ 4095</span>
+          </div>
+          <div class="w-full bg-slate-700 h-2.5 rounded-full mt-3 overflow-hidden">
+            <div id="gasProgressBar" class="bg-emerald-500 h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+          </div>
+        </div>
+        <div class="text-xs text-slate-400">Topik: <code>ti2024j/kelompok4/level</code></div>
+      </div>
+
+      <!-- Batas Threshold -->
+      <div class="bg-slate-800 border border-slate-700 rounded-2xl p-5 flex flex-col justify-between shadow">
+        <div class="flex items-center justify-between">
+          <span class="text-sm font-medium text-slate-400">Batas Threshold Darurat</span>
+          <span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">Kalibrasi</span>
+        </div>
+        <div class="my-3">
+          <div class="flex items-center gap-2">
+            <input id="thresholdInput" type="number" min="100" max="4095" value="3000"
+              class="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-xl font-bold text-amber-400 focus:outline-none focus:border-amber-400" />
+            <button onclick="updateThreshold()" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-4 py-2 rounded-lg text-sm transition">
+              Set
+            </button>
+          </div>
+          <p class="text-xs text-slate-400 mt-2">Default proposal: <strong>3000</strong>. Mengirim perintah ke topik kontrol.</p>
+        </div>
+        <div class="text-xs text-slate-400">Aktif: <span id="activeThresholdText" class="text-amber-300 font-semibold">3000</span></div>
+      </div>
+    </div>
+
+    <!-- Grafik & Panel Kontrol -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Grafik Live -->
+      <div class="lg:col-span-2 bg-slate-800 border border-slate-700 rounded-2xl p-5 shadow">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-bold text-base text-white">Grafik Pembacaan Sensor MQ-2 (Real-Time)</h3>
+            <p class="text-xs text-slate-400">Garis putus-putus menunjukkan batas threshold bahaya</p>
+          </div>
+          <button onclick="clearChart()" class="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-700">
+            Reset Grafik
+          </button>
+        </div>
+        <div class="h-64">
+          <canvas id="gasChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Panel Kontrol ESP32 -->
+      <div class="bg-slate-800 border border-slate-700 rounded-2xl p-5 flex flex-col justify-between shadow space-y-4">
+        <div>
+          <h3 class="font-bold text-base text-white">Kontrol Alat (MQTT)</h3>
+          <p class="text-xs text-slate-400 mt-0.5">Kirim perintah ke <code class="text-slate-300">ti2024j/kelompok4/kontrol</code></p>
+
+          <div class="grid grid-cols-1 gap-2.5 mt-4">
+            <button onclick="sendControl('MUTE')" class="w-full py-2.5 px-4 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 font-semibold text-sm flex items-center justify-center gap-2 transition">
+              🔇 Mute Buzzer Alat (MUTE)
+            </button>
+            <button onclick="sendControl('RESET')" class="w-full py-2.5 px-4 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-semibold text-sm flex items-center justify-center gap-2 transition">
+              🔄 Reset Status Alarm (RESET)
+            </button>
+            <button onclick="sendControl('TEST')" class="w-full py-2.5 px-4 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 font-semibold text-sm flex items-center justify-center gap-2 transition">
+              📢 Uji Buzzer & LED (TEST)
+            </button>
+          </div>
+        </div>
+
+        <div class="bg-slate-900/80 rounded-xl p-3 border border-slate-700/80">
+          <div class="text-xs text-slate-400 mb-1">Log Perintah Terakhir:</div>
+          <div id="controlFeedback" class="text-xs font-mono text-emerald-400">Belum ada perintah dikirim.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tabel Riwayat Kejadian -->
+    <div class="bg-slate-800 border border-slate-700 rounded-2xl p-5 shadow">
+      <div class="flex items-center justify-between mb-4">
+        <div>
+          <h3 class="font-bold text-base text-white">Riwayat Peringatan & Kejadian Darurat</h3>
+          <p class="text-xs text-slate-400">Tersimpan otomatis di penyimpanan browser (LocalStorage)</p>
+        </div>
+        <button onclick="clearHistory()" class="text-xs text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg bg-rose-950/50 border border-rose-800/50">
+          Hapus Riwayat
+        </button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr class="border-b border-slate-700 text-slate-400 text-xs uppercase">
+              <th class="py-2.5 px-3">Waktu</th>
+              <th class="py-2.5 px-3">Status</th>
+              <th class="py-2.5 px-3">Nilai MQ-2</th>
+              <th class="py-2.5 px-3">Keterangan</th>
+            </tr>
+          </thead>
+          <tbody id="historyTableBody" class="divide-y divide-slate-700/60 text-slate-300">
+            <tr>
+              <td colspan="4" class="py-6 text-center text-slate-500 text-xs">Belum ada riwayat kejadian tercatat.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ==========================================
+    // KONFIGURASI MQTT SESUAI PROPOSAL KELOMPOK 4
+    // ==========================================
+    const MQTT_BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
+    const TOPIC_LEVEL     = 'ti2024j/kelompok4/level';
+    const TOPIC_DARURAT   = 'ti2024j/kelompok4/darurat';
+    const TOPIC_KONTROL   = 'ti2024j/kelompok4/kontrol';
+
+    let threshold = 3000;
+    let currentGasValue = 0;
+    let currentStatus = 'AMAN';
+    let lastLoggedStatus = 'AMAN';
+    let isSimulating = false;
+    let simInterval = null;
+    let alarmAudioCtx = null;
+    let alarmBeepInterval = null;
+
+    // Inisialisasi Chart.js
+    const ctx = document.getElementById('gasChart').getContext('2d');
+    const maxDataPoints = 25;
+    const gasChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [
+          {
+            label: 'Nilai Sensor MQ-2',
+            data: [],
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16, 185, 129, 0.15)',
+            borderWidth: 2.5,
+            tension: 0.3,
+            fill: true,
+            pointRadius: 3
+          },
+          {
+            label: 'Threshold Bahaya',
+            data: [],
+            borderColor: '#f59e0b',
+            borderDash: [6, 6],
+            borderWidth: 1.5,
+            pointRadius: 0,
+            fill: false
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          y: {
+            min: 0,
+            max: 4095,
+            grid: { color: 'rgba(148, 163, 184, 0.1)' },
+            ticks: { color: '#94a3b8' }
+          },
+          x: {
+            grid: { display: false },
+            ticks: { color: '#94a3b8', maxTicksLimit: 8 }
+          }
+        },
+        plugins: {
+          legend: { labels: { color: '#cbd5e1' } }
+        }
+      }
+    });
+
+    // Koneksi ke Broker HiveMQ via WebSocket
+    const clientId = 'web_kelompok4_' + Math.random().toString(16).substr(2, 8);
+    const client = mqtt.connect(MQTT_BROKER_URL, {
+      clientId: clientId,
+      clean: true,
+      connectTimeout: 5000,
+      reconnectPeriod: 3000
+    });
+
+    client.on('connect', () => {
+      updateMqttBadge(true, 'Terhubung ke HiveMQ');
+      client.subscribe([TOPIC_LEVEL, TOPIC_DARURAT], (err) => {
+        if (!err) {
+          console.log('Berhasil subscribe ke topik kelompok 4');
+        }
+      });
+    });
+
+    client.on('reconnect', () => {
+      updateMqttBadge(false, 'Menyambung ulang...');
+    });
+
+    client.on('offline', () => {
+      updateMqttBadge(false, 'Terputus dari Broker');
+    });
+
+    client.on('error', (err) => {
+      console.error('MQTT Error:', err);
+      updateMqttBadge(false, 'Error Koneksi MQTT');
+    });
+
+    client.on('message', (topic, message) => {
+      if (isSimulating) return; // Abaikan data asli jika sedang mode simulasi
+      const payload = message.toString().trim();
+
+      if (topic === TOPIC_LEVEL) {
+        const val = parseInt(payload, 10);
+        if (!isNaN(val)) {
+          updateGasReading(val);
+        }
+      } else if (topic === TOPIC_DARURAT) {
+        const statusUpper = payload.toUpperCase();
+        if (statusUpper.includes('DARURAT')) {
+          updateSystemStatus('DARURAT', currentGasValue);
+        } else if (statusUpper.includes('AMAN')) {
+          updateSystemStatus('AMAN', currentGasValue);
+        }
+      }
+    });
+
+    function updateMqttBadge(connected, text) {
+      const dot = document.getElementById('mqttDot');
+      const label = document.getElementById('mqttText');
+      label.textContent = text;
+      if (connected) {
+        dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+      } else {
+        dot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse';
+      }
+    }
+
+    function updateGasReading(val) {
+      currentGasValue = Math.max(0, Math.min(4095, val));
+      document.getElementById('gasValue').textContent = currentGasValue;
+
+      const pct = Math.round((currentGasValue / 4095) * 100);
+      const bar = document.getElementById('gasProgressBar');
+      bar.style.width = pct + '%';
+
+      if (currentGasValue >= threshold) {
+        bar.className = 'bg-rose-500 h-2.5 rounded-full transition-all duration-300';
+      } else if (currentGasValue >= threshold * 0.75) {
+        bar.className = 'bg-amber-400 h-2.5 rounded-full transition-all duration-300';
+      } else {
+        bar.className = 'bg-emerald-500 h-2.5 rounded-full transition-all duration-300';
+      }
+
+      const nowStr = new Date().toLocaleTimeString('id-ID');
+      document.getElementById('lastUpdate').textContent = nowStr;
+
+      // Tambah ke grafik
+      gasChart.data.labels.push(nowStr);
+      gasChart.data.datasets[0].data.push(currentGasValue);
+      gasChart.data.datasets[1].data.push(threshold);
+
+      if (gasChart.data.labels.length > maxDataPoints) {
+        gasChart.data.labels.shift();
+        gasChart.data.datasets[0].data.shift();
+        gasChart.data.datasets[1].data.shift();
+      }
+      gasChart.update();
+
+      // Evaluasi status otomatis jika nilai melewati threshold
+      if (currentGasValue >= threshold && currentStatus !== 'DARURAT') {
+        updateSystemStatus('DARURAT', currentGasValue);
+      }
+    }
+
+    function updateSystemStatus(newStatus, val) {
+      currentStatus = newStatus;
+      const card = document.getElementById('statusCard');
+      const icon = document.getElementById('statusIcon');
+      const valueEl = document.getElementById('statusValue');
+      const descEl = document.getElementById('statusDesc');
+      const banner = document.getElementById('emergencyBanner');
+
+      if (newStatus === 'DARURAT') {
+        card.className = 'bg-rose-950/60 border-2 border-rose-500 rounded-2xl p-5 flex flex-col justify-between shadow-lg shadow-rose-950/50';
+        icon.textContent = '🚨';
+        valueEl.textContent = 'DARURAT';
+        valueEl.className = 'text-3xl font-extrabold text-rose-400 tracking-wide animate-pulse';
+        descEl.textContent = 'Terdeteksi gas berbahaya atau tombol darurat ditekan!';
+        banner.classList.remove('hidden');
+
+        if (lastLoggedStatus !== 'DARURAT') {
+          addHistoryEntry('DARURAT', val, 'Peringatan kebocoran gas / tombol darurat aktif');
+          triggerBrowserNotification(val);
+          startBrowserAlarm();
+        }
+      } else {
+        card.className = 'bg-slate-800 border-2 border-emerald-500/40 rounded-2xl p-5 flex flex-col justify-between shadow';
+        icon.textContent = '🛡️';
+        valueEl.textContent = 'AMAN';
+        valueEl.className = 'text-3xl font-extrabold text-emerald-400 tracking-wide';
+        descEl.textContent = 'Konsentrasi gas di bawah batas aman.';
+        banner.classList.add('hidden');
+        stopBrowserAlarm();
+
+        if (lastLoggedStatus === 'DARURAT') {
+          addHistoryEntry('AMAN', val, 'Kondisi kembali aman di bawah threshold');
+        }
+      }
+      lastLoggedStatus = newStatus;
+    }
+
+    // Kirim Perintah Kontrol ke ESP32
+    function sendControl(cmd) {
+      const feedback = document.getElementById('controlFeedback');
+      const timeStr = new Date().toLocaleTimeString('id-ID');
+
+      if (client && client.connected) {
+        client.publish(TOPIC_KONTROL, cmd);
+        feedback.textContent = `[${timeStr}] Terkirim ke ${TOPIC_KONTROL}: ${cmd}`;
+        feedback.className = 'text-xs font-mono text-emerald-400';
+      } else {
+        feedback.textContent = `[${timeStr}] Gagal kirim (${cmd}): Belum terhubung ke HiveMQ`;
+        feedback.className = 'text-xs font-mono text-rose-400';
+      }
+
+      if (cmd === 'RESET' && isSimulating) {
+        updateGasReading(550);
+        updateSystemStatus('AMAN', 550);
+      }
+    }
+
+    function updateThreshold() {
+      const input = document.getElementById('thresholdInput');
+      const val = parseInt(input.value, 10);
+      if (isNaN(val) || val < 100 || val > 4095) {
+        alert('Masukkan nilai threshold antara 100 sampai 4095.');
+        return;
+      }
+      threshold = val;
+      document.getElementById('activeThresholdText').textContent = threshold;
+      sendControl('THRESHOLD:' + threshold);
+    }
+
+    // ==========================================
+    // NOTIFIKASI BROWSER & SIRINE WEB
+    // ==========================================
+    function requestNotifPermission() {
+      if (!('Notification' in window)) {
+        alert('Browser ini tidak mendukung notifikasi sistem.');
+        return;
+      }
+      Notification.requestPermission().then((permission) => {
+        const btn = document.getElementById('notifBtn');
+        if (permission === 'granted') {
+          btn.textContent = '✅ Notifikasi Aktif';
+          btn.className = 'px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold shadow';
+          new Notification('Notifikasi Kebocoran Gas Aktif', {
+            body: 'Anda akan menerima peringatan otomatis jika terdeteksi kebocoran gas.'
+          });
+        } else {
+          alert('Izin notifikasi ditolak. Aktifkan izin notifikasi di pengaturan browser.');
+        }
+      });
+    }
+
+    function triggerBrowserNotification(val) {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('🚨 DARURAT: KEBOCORAN GAS TERDETEKSI!', {
+          body: `Nilai sensor MQ-2 mencapai ${val} (Batas: ${threshold}). Segera cek lokasi!`,
+          requireInteraction: true
+        });
+      }
+    }
+
+    function startBrowserAlarm() {
+      if (alarmBeepInterval) return;
+      try {
+        alarmAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        alarmBeepInterval = setInterval(() => {
+          if (!alarmAudioCtx) return;
+          const osc = alarmAudioCtx.createOscillator();
+          const gain = alarmAudioCtx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(880, alarmAudioCtx.currentTime);
+          gain.gain.setValueAtTime(0.15, alarmAudioCtx.currentTime);
+          osc.connect(gain);
+          gain.connect(alarmAudioCtx.destination);
+          osc.start();
+          osc.stop(alarmAudioCtx.currentTime + 0.25);
+        }, 600);
+      } catch (e) {
+        console.log('Audio diblokir browser sampai ada interaksi user');
+      }
+    }
+
+    function stopBrowserAlarm() {
+      if (alarmBeepInterval) {
+        clearInterval(alarmBeepInterval);
+        alarmBeepInterval = null;
+      }
+    }
+
+    // ==========================================
+    // RIWAYAT KEJADIAN (LOCALSTORAGE)
+    // ==========================================
+    function loadHistory() {
+      const data = JSON.parse(localStorage.getItem('gas_history_k4') || '[]');
+      renderHistory(data);
+    }
+
+    function addHistoryEntry(status, value, note) {
+      const data = JSON.parse(localStorage.getItem('gas_history_k4') || '[]');
+      data.unshift({
+        time: new Date().toLocaleString('id-ID'),
+        status: status,
+        value: value,
+        note: note
+      });
+      if (data.length > 50) data.pop();
+      localStorage.setItem('gas_history_k4', JSON.stringify(data));
+      renderHistory(data);
+    }
+
+    function renderHistory(data) {
+      const tbody = document.getElementById('historyTableBody');
+      if (!data.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="py-6 text-center text-slate-500 text-xs">Belum ada riwayat kejadian tercatat.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.map(item => `
+        <tr class="hover:bg-slate-700/30">
+          <td class="py-2.5 px-3 text-xs font-mono">${item.time}</td>
+          <td class="py-2.5 px-3">
+            <span class="px-2 py-0.5 rounded text-xs font-bold ${item.status === 'DARURAT' ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}">
+              ${item.status}
+            </span>
+          </td>
+          <td class="py-2.5 px-3 font-semibold">${item.value}</td>
+          <td class="py-2.5 px-3 text-xs text-slate-400">${item.note}</td>
+        </tr>
+      `).join('');
+    }
+
+    function clearHistory() {
+      localStorage.removeItem('gas_history_k4');
+      renderHistory([]);
+    }
+
+    function clearChart() {
+      gasChart.data.labels = [];
+      gasChart.data.datasets[0].data = [];
+      gasChart.data.datasets[1].data = [];
+      gasChart.update();
+    }
+
+    // ==========================================
+    // MODE SIMULASI WEB
+    // ==========================================
+    function toggleSimulation() {
+      isSimulating = !isSimulating;
+      const btn = document.getElementById('simToggleBtn');
+      if (isSimulating) {
+        btn.textContent = 'Mode Simulasi: AKTIF';
+        btn.className = 'px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold transition';
+        simInterval = setInterval(() => {
+          const fakeVal = Math.floor(450 + Math.random() * 250);
+          updateGasReading(fakeVal);
+          if (currentStatus === 'DARURAT' && fakeVal < threshold) {
+            updateSystemStatus('AMAN', fakeVal);
+          }
+        }, 2000);
+      } else {
+        btn.textContent = 'Mode Simulasi: MATI';
+        btn.className = 'px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold transition';
+        clearInterval(simInterval);
+      }
+    }
+
+    function simulateGasLeak() {
+      if (!isSimulating) toggleSimulation();
+      const leakVal = Math.min(4095, threshold + 550);
+      updateGasReading(leakVal);
+      updateSystemStatus('DARURAT', leakVal);
+    }
+
+    // Cek izin notifikasi saat halaman dibuka
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const btn = document.getElementById('notifBtn');
+      btn.textContent = '✅ Notifikasi Aktif';
+      btn.className = 'px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold shadow';
+    }
+    loadHistory();
+  </script>
+</body>
+</html>
